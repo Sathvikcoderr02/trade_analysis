@@ -1,0 +1,40 @@
+# Ignore PDF files
+*.pdf
+
+# Ignore CSV files
+*.csv
+
+# Ignore text files
+*.txt
+
+# Python cache and virtual environment
+__pycache__/
+venv/
+*.py[cod]
+*$py.class
+
+# Environment variables
+.env
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# IDE specific files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs and databases
+*.log
+*.sqlite3
+*.db
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
