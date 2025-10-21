@@ -263,7 +263,7 @@ class MAPullbackStrategy:
             # Initialize signal with default values
             signal = {
                 'date': current.name,
-                'price': float(current['close'].iloc[0]),
+                'price': float(current['close']),
                 'action': 'HOLD',
                 'reason': '',
                 'position_size': 0,
@@ -274,38 +274,55 @@ class MAPullbackStrategy:
             
             try:
                 # Get values safely
-                current_trend = float(current['trend'].iloc[0])
-                current_ma_fast = float(current['ma_fast'].iloc[0])
-                previous_ma_fast = float(previous['ma_fast'].iloc[0])
+                current_trend = float(current['trend'])
+                current_ma_fast = float(current['ma_fast'])
+                previous_ma_fast = float(previous['ma_fast'])
                 
                 # Check for long entry with risk management
-                atr = float(current['atr'].iloc[0])
+                atr = float(current['atr'])
+                current_low = float(current['low'])
+                current_close = float(current['close'])
                 
                 # Calculate stop loss and position size
-                stop_loss_price = float(current['low'].iloc[0]) - (atr * self.atr_multiplier)
+                stop_loss_price = current_low - (atr * self.atr_multiplier)
                 position_size = self.calculate_position_size(
-                    entry_price=float(current['close'].iloc[0]),
+                    entry_price=current_close,
                     stop_loss=stop_loss_price,
                     portfolio_value=portfolio_value
                 )
                 
-                # Entry condition for long position
+                # Get necessary price values for long entry check
+                previous_low = float(previous['low'])
+                current_close = float(current['close'])
+                previous_close = float(previous['close'])
+                current_ma_slow = float(current['ma_slow'])
+                previous_ma_slow = float(previous['ma_slow'])
+                
+                # Check if price has pulled back to 15-MA without closing beyond 45-MA
+                price_touches_ma15 = (previous_low <= previous_ma_fast and 
+                                    current_close > current_ma_fast and 
+                                    previous_close <= previous_ma_fast)
+                
+                # Check if price is not on the other side of 45-MA
+                price_not_beyond_ma45 = (current_close > current_ma_slow and 
+                                       previous_close > previous_ma_slow)
+                
+                # Long entry condition
                 if (current_trend == 1 and  # Uptrend
-                    float(previous['low'].iloc[0]) <= previous_ma_fast and  # Price touched MA15
-                    float(current['close'].iloc[0]) > current_ma_fast and  # Closed above MA15
-                    float(previous['close'].iloc[0]) <= previous_ma_fast and  # Previous close was below MA15
+                    price_touches_ma15 and  # Price pulled back to 15-MA
+                    price_not_beyond_ma45 and  # Price not beyond 45-MA
                     position == 0):  # Not already in a position
                     
-                    stop_loss = float(current['swing_low'].iloc[0])
-                    risk_per_share = float(current['close'].iloc[0]) - stop_loss
+                    stop_loss = float(current['swing_low'])
+                    risk_per_share = current_close - stop_loss
                     
                     if risk_per_share > 0:  # Avoid division by zero
                         quantity = int(self.risk_per_trade / risk_per_share)
                         if quantity > 0:
                             # Calculate dynamic targets based on volatility
                             tp1, tp2 = self.calculate_dynamic_targets(
-                                atr=float(current['atr'].iloc[0]),
-                                current_price=float(current['close'].iloc[0]),
+                                atr=atr,
+                                current_price=current_close,
                                 is_long=True
                             )
                             
@@ -328,23 +345,34 @@ class MAPullbackStrategy:
                                 'tp1_hit': False
                             })
                 
-                # Check for short entry
-                elif (current_trend == -1 and  # Downtrend
-                      float(previous['high'].iloc[0]) >= previous_ma_fast and  # Price touched MA15
-                      float(current['close'].iloc[0]) < current_ma_fast and  # Closed below MA15
-                      float(previous['close'].iloc[0]) >= previous_ma_fast and  # Previous close was above MA15
-                      position == 0):  # Not already in a position
+                # Get necessary price values for short entry check
+                previous_high = float(previous['high'])
+                
+                # Check if price has pulled back to 15-MA without closing beyond 45-MA
+                price_touches_ma15 = (previous_high >= previous_ma_fast and 
+                                    current_close < current_ma_fast and 
+                                    previous_close >= previous_ma_fast)
+                
+                # Check if price is not on the other side of 45-MA
+                price_not_beyond_ma45 = (current_close < current_ma_slow and 
+                                       previous_close < previous_ma_slow)
+                
+                # Short entry condition
+                if (current_trend == -1 and  # Downtrend
+                    price_touches_ma15 and  # Price pulled back to 15-MA
+                    price_not_beyond_ma45 and  # Price not beyond 45-MA
+                    position == 0):  # Not already in a position
                     
-                    stop_loss = float(current['swing_high'].iloc[0])
-                    risk_per_share = stop_loss - float(current['close'].iloc[0])
+                    stop_loss = float(current['swing_high'])
+                    risk_per_share = stop_loss - current_close
                     
                     if risk_per_share > 0:  # Avoid division by zero
                         quantity = int(self.risk_per_trade / risk_per_share)
                         if quantity > 0:
                             # Calculate dynamic targets based on volatility
                             tp1, tp2 = self.calculate_dynamic_targets(
-                                atr=float(current['atr'].iloc[0]),
-                                current_price=float(current['close'].iloc[0]),
+                                atr=atr,
+                                current_price=current_close,
                                 is_long=False
                             )
                             
@@ -367,9 +395,15 @@ class MAPullbackStrategy:
                                 'tp1_hit': False
                             })
                 
+                # Check for trend change or price closing beyond 45-MA
+                previous_trend = float(previous['trend'])
+                
+                # Check if price closed beyond 45-MA (which would invalidate the trend)
+                if (current_trend == 1 and current_close < current_ma_slow) or \
+                   (current_trend == -1 and current_close > current_ma_slow):
+                    signal['reason'] = f"Price closed beyond 45-MA, waiting for new MA crossover"
                 # Check for trend change
-                previous_trend = float(previous['trend'].iloc[0])
-                if current_trend != previous_trend:
+                elif current_trend != previous_trend:
                     signal['reason'] = f"Trend changed to {'UP' if current_trend > 0 else 'DOWN'}"
                 
             except Exception as e:
@@ -378,12 +412,13 @@ class MAPullbackStrategy:
             
             # Check for exit conditions if in a position
             if position > 0 and entry_date is not None:
-                current_price = float(current['close'].iloc[0])
+                current_price = current_close
                 days_in_trade = (current.name - entry_date).days
                 
                 # Update trailing stop based on position type
                 if position_type == 'LONG':
-                    current_trailing_stop = float(current['high'].iloc[0]) - (atr * self.trailing_stop_atr)
+                    current_high = float(current['high'])
+                    current_trailing_stop = current_high - (atr * self.trailing_stop_atr)
                     trailing_stop = max(trailing_stop, current_trailing_stop)
                     
                     # Check TP1 condition (only if minimum holding period has passed)
@@ -955,36 +990,144 @@ class MAPullbackStrategy:
 # Example usage
 if __name__ == "__main__":
     try:
-        print("=== 15/45 MA Pullback Strategy Backtest ===")
-        print("Initializing strategy...")
+        print("=== 1-Minute 15/45 MA Pullback Strategy Backtest ===")
+        print("Initializing strategy for 1-minute timeframe...")
         
-        # Initialize strategy
-        symbol = 'AAPL'
-        end_date = datetime.now().strftime('%Y-%m-%d')
-        start_date = (datetime.now() - timedelta(days=365)).strftime('%Y-%m-%d')  # 1 year of data
+        # Initialize strategy with 1-minute data parameters
+        symbol = 'AAPL'  # You can change this to any liquid stock
+        end_date = datetime.now()
+        start_date = end_date - timedelta(days=30)  # Last 30 days
         
+        # For 1-minute data, we need to adjust the parameters
         strategy = MAPullbackStrategy(
             symbol=symbol,
-            start_date=start_date,
-            end_date=end_date,
-            risk_per_trade=20,  # $20 risk per trade
-            tp1_dollar=50,     # $50 take profit at first target
-            tp2_dollar=100     # $100 take profit at second target
+            start_date=start_date.strftime('%Y-%m-%d'),
+            end_date=end_date.strftime('%Y-%m-%d'),
+            ma_fast=15,      # 15-period (15 minutes) fast MA
+            ma_slow=45,      # 45-period (45 minutes) slow MA
+            risk_per_trade=10,  # Lower risk per trade for higher frequency
+            tp1_dollar=0.2,     # $0.20 take profit at first target
+            tp2_dollar=0.4      # $0.40 take profit at second target
         )
         
-        # Run the strategy
-        print("\nFetching market data...")
-        df = strategy.fetch_data()
-        print(f"Data range: {df.index[0].date()} to {df.index[-1].date()} ({len(df)} trading days)")
+        # Override the fetch_data method to get 1-minute data in chunks
+        def fetch_1min_data():
+            print("\nFetching 1-minute market data...")
+            
+            # Calculate number of 7-day chunks needed
+            total_days = (end_date - start_date).days + 1
+            chunks = (total_days + 6) // 7  # Round up to ensure we get all data
+            
+            all_data = []
+            
+            for i in range(chunks):
+                chunk_start = start_date + timedelta(days=i*7)
+                chunk_end = min(chunk_start + timedelta(days=7), end_date)
+                
+                if chunk_start >= chunk_end:
+                    continue
+                    
+                print(f"Fetching data for {chunk_start.date()} to {chunk_end.date()}...")
+                
+                try:
+                    # Use yfinance's Ticker API for more reliable data fetching
+                    ticker = yf.Ticker(symbol)
+                    chunk = ticker.history(
+                        start=chunk_start,
+                        end=chunk_end,
+                        interval='1m',
+                        actions=False,
+                        auto_adjust=True
+                    )
+                    
+                    if not chunk.empty:
+                        # Convert index to UTC if it's timezone-naive
+                        if chunk.index.tz is None:
+                            chunk.index = chunk.index.tz_localize('UTC')
+                        
+                        # Ensure we have the required columns
+                        chunk = chunk.rename(columns={
+                            'Open': 'open',
+                            'High': 'high',
+                            'Low': 'low',
+                            'Close': 'close',
+                            'Volume': 'volume'
+                        })
+                        
+                        all_data.append(chunk)
+                        print(f"  Fetched {len(chunk)} 1-minute bars")
+                    else:
+                        print(f"  No data for {chunk_start.date()} to {chunk_end.date()}")
+                        
+                except Exception as e:
+                    print(f"  Error fetching data for {chunk_start.date()} to {chunk_end.date()}: {str(e)}")
+                
+                # Be nice to the API
+                if i < chunks - 1:
+                    time.sleep(1)
+            
+            if not all_data:
+                raise ValueError("No data was fetched for the given date range")
+                
+            try:
+                # Combine all chunks
+                df = pd.concat(all_data).sort_index()
+                
+                # Remove any duplicate indices
+                df = df[~df.index.duplicated(keep='first')]
+                
+                # Ensure we have all required columns
+                required_columns = ['open', 'high', 'low', 'close', 'volume']
+                missing_columns = [col for col in required_columns if col not in df.columns]
+                if missing_columns:
+                    raise ValueError(f"Missing required columns: {missing_columns}")
+                    
+                print("\nSuccessfully processed data with columns:", df.columns.tolist())
+                print(f"Data range: {df.index[0]} to {df.index[-1]}")
+                print(f"Total bars: {len(df)}")
+                
+                return df
+                
+            except Exception as e:
+                print("\nError processing data:", str(e))
+                print("DataFrame info:")
+                if all_data:
+                    print("Sample data:", all_data[0].head())
+                raise
+            
+            # Ensure we have enough data
+            if len(df) < strategy.ma_slow + 1:
+                raise ValueError(f"Not enough data points. Need at least {strategy.ma_slow + 1} bars, got {len(df)}")
+                
+            print(f"\nSuccessfully fetched {len(df)} 1-minute bars from {df.index[0]} to {df.index[-1]}")
+            
+            # Set the data in the strategy instance
+            strategy.data = df
+            return df
         
-        print("\nCalculating indicators...")
+        # Replace the fetch_data method for this instance
+        strategy.fetch_data = fetch_1min_data
+        
+        # Run the strategy
+        df = strategy.fetch_data()
+        
+        # Make sure data is properly set in the strategy instance
+        if strategy.data is None and df is not None:
+            strategy.data = df
+            
+        print("\nCalculating indicators for 1-minute data...")
         df = strategy.calculate_indicators()
         
         print("Generating trading signals...")
         signals = strategy.generate_signals()
-        print(f"Generated {len(signals[signals['action'] != 'HOLD'])} trading signals")
+        trade_signals = signals[signals['action'] != 'HOLD']
+        print(f"Generated {len(trade_signals)} trading signals")
         
-        print("\nRunning backtest...")
+        # Adjust position sizing for higher frequency
+        strategy.max_position_size = 0.05  # 5% of portfolio per position
+        strategy.max_trade_duration = 240  # 4 hours in minutes
+        
+        print("\nRunning backtest on 1-minute data...")
         trades = strategy.backtest()
         
         if len(trades) > 0:
@@ -992,11 +1135,15 @@ if __name__ == "__main__":
             print("\nAnalyzing performance...")
             performance = strategy.analyze_performance()
             
-            # Save results to CSV
-            signals.to_csv(f'{symbol}_signals.csv')
-            trades.to_csv(f'{symbol}_trades.csv')
-            print(f"\nSaved signals to {symbol}_signals.csv")
-            print(f"Saved trades to {symbol}_trades.csv")
+            # Save results to CSV with timestamp
+            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+            signals_file = f'{symbol}_1min_signals_{timestamp}.csv'
+            trades_file = f'{symbol}_1min_trades_{timestamp}.csv'
+            
+            signals.to_csv(signals_file)
+            trades.to_csv(trades_file)
+            print(f"\nSaved signals to {signals_file}")
+            print(f"Saved trades to {trades_file}")
             
             # Show plots
             print("\nGenerating charts...")
